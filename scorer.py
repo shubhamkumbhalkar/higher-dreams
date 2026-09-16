@@ -46,7 +46,10 @@ def score_opportunity(profile_summary: str, resume: str, opp: dict) -> dict:
         '  "draft_message": a short cold outreach email. First line must be "Subject: ...". '
         "Then 3 to 5 sentences: express interest in the specific role, reference one or two concrete "
         "strengths from the candidate profile that match the posting, and ask to connect or apply. "
-        "Do NOT include a sign-off or signature. Do NOT claim any attachments. Do NOT use em dashes or en dashes.\n"
+        "Do NOT include a sign-off or signature. Do NOT claim any attachments. Do NOT use em dashes or en dashes. "
+        "The subject must be specific and professional (name the role or company); do NOT start it with 'HN'. "
+        "NEVER include placeholders, brackets, or fill-in text such as <your metro>, [name], or {role}; "
+        "write the actual content, or leave it out entirely.\n"
         "Lower the score for poor fits (wrong stack, junior-only, non-US-only onsite). JSON only."
     )
     res = _parse_json(_kiro(prompt))

@@ -16,6 +16,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -165,6 +166,8 @@ def main():
     for o in matches:
         if o.get("email") and o.get("_draft"):
             subject, body = emailer.build_email(o, ecfg)
+            if re.search(r"<[^>]+>|\[[^\]]+\]|\{[^}]+\}", subject + " " + body):
+                logger.warning("skip (placeholder in draft): %s", o["title"][:45]); continue
             emailer.enqueue(o, subject, body, o["email"])
             queued += 1
 
