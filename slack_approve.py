@@ -108,8 +108,17 @@ def poll_once(scfg, ecfg, resume_path="") -> list:
             continue
         names = {x["name"] for x in (r.get("message", {}).get("reactions") or [])}
         if names & CHECK:
-            emailer.send([oid], ecfg, resume_path)
-            requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
-                          json={"channel": ch, "thread_ts": ts, "text": f"📤 Sent to {item['to']} ✅"}, timeout=10)
-            sent.append(oid)
+            result = emailer.send([oid], ecfg, resume_path)
+            if "SENT to" in result:
+                requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                              json={"channel": ch, "thread_ts": ts, "text": f"📤 Sent to {item['to']} ✅"}, timeout=10)
+                sent.append(oid)
+            else:
+                reason = result.strip() or "unknown"
+                if info.get("note") != reason:  # avoid repeating the same failure each poll
+                    requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                                  json={"channel": ch, "thread_ts": ts,
+                                        "text": f"⚠️ Not sent to {item['to']}: {reason}"}, timeout=10)
+                    info["note"] = reason
+                    _save(MSGS, msgs)
     return sent

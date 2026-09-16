@@ -73,7 +73,7 @@ email:
   enabled: true
   from: "shubham.kumbhalkar@gmail.com"
   app_password_file: "~/.opportunity-finder/gmail_app_password"
-  max_per_day: 5
+  max_per_day: 20
   attach_resume: true
   ssrn_url: "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=6948938"
   signature: |
