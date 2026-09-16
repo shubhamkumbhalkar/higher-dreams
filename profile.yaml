@@ -48,6 +48,12 @@ expertise_keywords:
 hn_max_posts: 80          # cap posts pulled from the monthly thread per run
 require_email: true       # only keep posts that include a contact email (for outreach)
 
+# Broader HN scan: ANY recent comment that shares an email AND explicitly invites
+# applications ("send/email your resume"). Opt-in + recency-bounded to stay legitimate.
+hn_fulltext_enabled: true
+hn_fulltext_days: 60      # ignore posts older than this many days
+hn_fulltext_max: 60
+
 match_threshold: 70
 max_to_score: 40
 backend: local

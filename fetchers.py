@@ -19,6 +19,12 @@ HN_ITEM = "http://hn.algolia.com/api/v1/items/{}"
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 TAG_RE = re.compile(r"<[^>]+>")
 
+# Only treat a post as actionable if it explicitly invites applications (opt-in signal).
+INVITE_RE = re.compile(r"(send|email|shoot|forward|apply)\b.{0,30}\b(resume|cv|application)"
+                       r"|(resume|cv)\b.{0,20}\b(to|at)\b", re.I)
+INVITE_PHRASES = ["send your resume", "email your resume", "apply by emailing",
+                  "email me your resume", "send resume to", "apply by email"]
+
 
 def _clean(raw: str) -> str:
     if not raw:
@@ -75,5 +81,48 @@ def fetch_hn_hiring(max_posts=80, require_email=True):
     return out
 
 
+def fetch_hn_fulltext(days=60, max_posts=60):
+    """Broaden beyond the monthly thread: any recent HN comment that shares an email AND
+    explicitly invites applications (send/email your resume). Opt-in only, recency-bounded."""
+    import time as _t
+    cutoff = int(_t.time()) - days * 86400
+    found = {}
+    for q in INVITE_PHRASES:
+        try:
+            r = requests.get("http://hn.algolia.com/api/v1/search_by_date",
+                             params={"query": q, "tags": "comment",
+                                     "numericFilters": f"created_at_i>{cutoff}", "hitsPerPage": 50},
+                             headers=HEADERS, timeout=20).json()
+        except Exception as e:
+            logger.warning("HN fulltext '%s' failed: %s", q, e)
+            continue
+        for hit in r.get("hits", []):
+            oid = hit.get("objectID")
+            if not oid or f"hn_{oid}" in found:
+                continue
+            txt = _clean(hit.get("comment_text"))
+            if len(txt) < 40:
+                continue
+            m = EMAIL_RE.search(txt)
+            if not m or not INVITE_RE.search(txt):
+                continue  # require both an email and an explicit application invitation
+            head = txt.split(" | ")
+            headline = " | ".join(head[:4])[:180] if len(head) > 1 else txt[:120]
+            found[f"hn_{oid}"] = {
+                "id": f"hn_{oid}", "type": "job", "source": "hn-fulltext",
+                "title": headline, "email": m.group(0),
+                "url": f"https://news.ycombinator.com/item?id={oid}", "text": txt[:1600],
+            }
+            if len(found) >= max_posts:
+                break
+    return list(found.values())
+
+
 def fetch_all(profile: dict):
-    return fetch_hn_hiring(profile.get("hn_max_posts", 80), profile.get("require_email", True))
+    merged = {}
+    for o in fetch_hn_hiring(profile.get("hn_max_posts", 80), profile.get("require_email", True)):
+        merged[o["id"]] = o
+    if profile.get("hn_fulltext_enabled", True):
+        for o in fetch_hn_fulltext(profile.get("hn_fulltext_days", 60), profile.get("hn_fulltext_max", 60)):
+            merged.setdefault(o["id"], o)
+    return list(merged.values())
