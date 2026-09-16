@@ -1,0 +1,108 @@
+"""Slack ✅-to-send for job outreach: post a rich card per pending outreach email,
+then send the email when you react ✅ on that message.
+"""
+import json
+import logging
+from pathlib import Path
+
+import requests
+
+import emailer
+
+logger = logging.getLogger(__name__)
+
+MSGS = emailer.DATA / "slack_msgs.json"
+CHECK = {"white_check_mark", "heavy_check_mark", "ballot_box_with_check", "+1"}
+API = "https://slack.com/api"
+
+
+def _load(p, d):
+    return json.loads(p.read_text()) if p.exists() else d
+
+
+def _save(p, o):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(o, indent=2))
+
+
+def _token(scfg):
+    p = Path(scfg.get("token_file", "")).expanduser()
+    return p.read_text().strip() if p.exists() else ""
+
+
+def _hdr(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def check_slack(scfg) -> str:
+    tok = _token(scfg)
+    if not tok:
+        return f"❌ No bot token at {scfg.get('token_file')}"
+    a = requests.get(f"{API}/auth.test", headers=_hdr(tok), timeout=10).json()
+    if not a.get("ok"):
+        return f"❌ auth.test failed: {a.get('error')}"
+    out = [f"✓ bot authed as '{a.get('user')}' in team '{a.get('team')}'"]
+    ch = scfg.get("channel_id", "")
+    if not ch:
+        return "\n".join(out) + "\n❌ channel_id not set in profile.yaml"
+    info = requests.get(f"{API}/conversations.info", headers=_hdr(tok), params={"channel": ch}, timeout=10).json()
+    if info.get("ok"):
+        out.append(f"✓ channel #{info['channel'].get('name')} reachable, member={info['channel'].get('is_member')}")
+    else:
+        out.append(f"❌ channel access: {info.get('error')}")
+    return "\n".join(out)
+
+
+def post_pending(scfg, ecfg) -> int:
+    tok = _token(scfg)
+    ch = scfg.get("channel_id", "")
+    if not (tok and ch):
+        logger.warning("slack_bot not fully configured (token/channel)"); return 0
+    msgs = _load(MSGS, {})
+    posted = {v["oid"] for v in msgs.values()}
+    ob = _load(emailer.OUTBOX, {})
+    n = 0
+    for oid, item in ob.items():
+        if item.get("status") != "pending" or oid in posted:
+            continue
+        text = ("💼 *Job outreach ready — react :white_check_mark: to send*\n"
+                f"*{item.get('title', 'role')}*\n"
+                f"✉️ To: `{item['to']}`\n"
+                f"📝 Subject: {item['subject']}\n"
+                f"🔗 {item.get('url', '')}\n"
+                f"_(id: {oid})_")
+        r = requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                          json={"channel": ch, "text": text}, timeout=10).json()
+        if r.get("ok"):
+            msgs[r["ts"]] = {"oid": oid, "to": item["to"]}
+            n += 1
+        else:
+            logger.warning("chat.postMessage failed: %s", r.get("error"))
+    _save(MSGS, msgs)
+    return n
+
+
+def poll_once(scfg, ecfg, resume_path="") -> list:
+    tok = _token(scfg)
+    ch = scfg.get("channel_id", "")
+    if not (tok and ch):
+        return []
+    msgs = _load(MSGS, {})
+    ob = _load(emailer.OUTBOX, {})
+    sent = []
+    for ts, info in msgs.items():
+        oid = info["oid"]
+        item = ob.get(oid)
+        if not item or item.get("status") != "pending":
+            continue
+        r = requests.get(f"{API}/reactions.get", headers=_hdr(tok),
+                         params={"channel": ch, "timestamp": ts}, timeout=10).json()
+        if not r.get("ok"):
+            continue
+        names = {x["name"] for x in (r.get("message", {}).get("reactions") or [])}
+        if names & CHECK:
+            emailer.send([oid], ecfg, resume_path)
+            requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                          json={"channel": ch, "thread_ts": ts, "text": f"📤 Sent to {item['to']} ✅"}, timeout=10)
+            sent.append(oid)
+    return sent

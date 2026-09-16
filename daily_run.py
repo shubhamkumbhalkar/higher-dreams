@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Hiring Finder — matches HN "Who is Hiring?" posts to your resume, drafts outreach,
+posts a ✅-to-send card per match to #higher-dreams, and emails the contact on your ✅.
+
+Usage:
+  python3 daily_run.py                 # fetch, score, queue drafts, post ✅ cards
+  python3 daily_run.py --dry-run       # preview, no posting/saving
+  python3 daily_run.py --no-score      # keyword-only (fast)
+  python3 daily_run.py --review        # list queued emails
+  python3 daily_run.py --send <id|all> # send queued email(s)
+  python3 daily_run.py --test-email    # send yourself a test
+  python3 daily_run.py --check-slack   # diagnose bot token/channel
+  python3 daily_run.py --install-cron  # daily 8:45 AM CT
+"""
+import argparse
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+import requests
+import yaml
+
+import fetchers
+import scorer
+import emailer
+import slack_approve
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+logger = logging.getLogger(__name__)
+SCRIPT_DIR = Path(__file__).parent
+DATA_DIR = SCRIPT_DIR / "data"
+SEEN_FILE = DATA_DIR / "seen_ids.json"
+
+
+def load_seen() -> set:
+    return set(json.loads(SEEN_FILE.read_text())) if SEEN_FILE.exists() else set()
+
+
+def save_seen(seen: set):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    SEEN_FILE.write_text(json.dumps(sorted(seen), indent=2))
+
+
+def extract_resume(path: str) -> str:
+    try:
+        import pdfplumber
+        p = Path(path).expanduser()
+        if not p.exists():
+            return ""
+        with pdfplumber.open(p) as pdf:
+            return "\n".join((pg.extract_text() or "") for pg in pdf.pages)
+    except Exception as e:
+        logger.warning("resume extract failed: %s", e)
+        return ""
+
+
+def prescreen(opp, keywords):
+    hay = (opp.get("title", "") + " " + opp.get("text", "")).lower()
+    return sum(1 for k in keywords if k.lower() in hay)
+
+
+def send_slack(webhook_file, message):
+    wf = Path(webhook_file).expanduser()
+    if not wf.exists():
+        return False
+    try:
+        return requests.post(wf.read_text().strip(), json={"text": message, "mrkdwn": True}, timeout=10).status_code == 200
+    except Exception:
+        return False
+
+
+def format_one(o):
+    lines = [f"💼 *{o['_score']}* — {o['title']}", f"✉️ {o.get('email', '')}"]
+    if o.get("_reasoning"):
+        lines.append(f"✅ {o['_reasoning']}")
+    if o.get("url"):
+        lines.append(f"🔗 {o['url']}")
+    if o.get("_draft"):
+        lines.append("✍️ *Draft:*\n> " + o["_draft"].replace("\n", "\n> "))
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-score", action="store_true")
+    ap.add_argument("--install-cron", action="store_true")
+    ap.add_argument("--review", action="store_true")
+    ap.add_argument("--send", metavar="ID")
+    ap.add_argument("--test-email", action="store_true")
+    ap.add_argument("--check-slack", action="store_true")
+    ap.add_argument("--slack-post", action="store_true")
+    args = ap.parse_args()
+
+    if args.install_cron:
+        wrapper = SCRIPT_DIR / "run_daily.sh"
+        os.system(f'(crontab -l 2>/dev/null | grep -v "hiring-finder/run_daily.sh"; '
+                  f'echo "CRON_TZ=America/Chicago"; echo "45 8 * * * {wrapper}") | crontab -')
+        print("✅ Cron installed: daily 8:45 AM America/Chicago."); return
+
+    os.chdir(SCRIPT_DIR)
+    profile = yaml.safe_load(open("profile.yaml"))
+    ecfg = profile.get("email", {})
+    scfg = profile.get("slack_bot", {})
+
+    if args.test_email:
+        print(emailer.test_send(ecfg, profile.get("resume_path", ""))); return
+    if args.check_slack:
+        print(slack_approve.check_slack(scfg)); return
+    if args.slack_post:
+        print(f"Posted {slack_approve.post_pending(scfg, ecfg)} pending card(s)."); return
+    if args.review:
+        pend = emailer.list_pending()
+        if not pend:
+            print("No queued emails."); return
+        for oid, it in pend.items():
+            print(f"\n=== id: {oid}\nTo: {it['to']}\nSubject: {it['subject']}\n\n{it['body']}\n" + "-" * 60)
+        return
+    if args.send:
+        print(emailer.send(["all"] if args.send == "all" else [args.send], ecfg, profile.get("resume_path", ""))); return
+
+    keywords = profile.get("expertise_keywords", [])
+    threshold = profile.get("match_threshold", 70)
+    max_to_score = profile.get("max_to_score", 15)
+    seen = load_seen()
+
+    t0 = time.time()
+    items = fetchers.fetch_all(profile)
+    logger.info("Fetched %d hiring posts (with email) in %.1fs", len(items), time.time() - t0)
+
+    new_items = [o for o in items if o["id"] not in seen]
+    ranked = sorted(new_items, key=lambda o: -prescreen(o, keywords))
+    candidates = [o for o in ranked if prescreen(o, keywords) >= 1][:max_to_score]
+    logger.info("%d new, %d relevant candidates to score", len(new_items), len(candidates))
+
+    if not candidates:
+        print("No new matching hiring posts today."); return
+
+    resume = extract_resume(profile.get("resume_path", ""))
+    profile_summary = profile.get("profile_summary", "")
+
+    scored = []
+    for o in candidates:
+        if args.no_score:
+            o["_score"] = min(100, 50 + 10 * prescreen(o, keywords))
+            o["_reasoning"] = "Keyword match (scoring skipped)."
+            o["_draft"] = ""
+        else:
+            logger.info("Scoring: %s", o["title"][:55])
+            res = scorer.score_opportunity(profile_summary, resume, o)
+            o["_score"] = res.get("score", 0)
+            o["_reasoning"] = res.get("match_reasoning", "")
+            o["_draft"] = res.get("draft_message", "")
+        scored.append(o)
+
+    matches = sorted([o for o in scored if o["_score"] >= threshold], key=lambda o: -o["_score"])
+    logger.info("%d posts >= threshold %d", len(matches), threshold)
+
+    if not matches:
+        print(f"Scanned {len(candidates)}, none cleared the {threshold} bar today."); return
+
+    queued = 0
+    for o in matches:
+        if o.get("email") and o.get("_draft"):
+            subject, body = emailer.build_email(o, ecfg)
+            emailer.enqueue(o, subject, body, o["email"])
+            queued += 1
+
+    if args.dry_run:
+        print(f"{len(matches)} matches, {queued} drafts queued\n\n" + "\n\n".join(format_one(o) for o in matches))
+        return
+
+    if scfg.get("enabled") and queued:
+        posted = slack_approve.post_pending(scfg, ecfg)
+        logger.info("Posted %d job outreach card(s) to #higher-dreams", posted)
+    else:
+        from datetime import datetime
+        digest = f"💼 *{len(matches)} hiring matches — {datetime.now().strftime('%b %d')}*\n\n" + \
+                 "\n\n".join(format_one(o) for o in matches)
+        send_slack(profile.get("slack_webhook_file", ""), digest)
+
+    for o in candidates:
+        seen.add(o["id"])
+    save_seen(seen)
+
+
+if __name__ == "__main__":
+    main()
