@@ -66,19 +66,18 @@ def post_pending(scfg, ecfg) -> int:
         if item.get("status") != "pending" or oid in posted:
             continue
         kind = item.get("kind", "job")
+        body_q = "\n".join("> " + l for l in item.get("body", "").splitlines())
         if kind == "reply":
-            text = ("↩️ *Reply ready — react :white_check_mark: to send*\n"
-                    f"*{item['subject']}*\n✉️ To: `{item['to']}`\n_(id: {oid})_")
+            head = "↩️ *Reply ready — react :white_check_mark: to send*"
         elif kind == "followup":
-            text = ("🔁 *Follow-up ready — react :white_check_mark: to send*\n"
-                    f"*{item['subject']}*\n✉️ To: `{item['to']}`\n_(id: {oid})_")
+            head = "🔁 *Follow-up ready — react :white_check_mark: to send*"
         else:
-            text = ("💼 *Job outreach ready — react :white_check_mark: to send*\n"
-                    f"*{item.get('title', 'role')}*\n"
-                    f"✉️ To: `{item['to']}`\n"
-                    f"📝 Subject: {item['subject']}\n"
-                    f"🔗 {item.get('url', '')}\n"
-                    f"_(id: {oid})_")
+            head = "💼 *Job outreach ready — react :white_check_mark: to send*"
+        text = (f"{head}\n"
+                f"✉️ To: `{item['to']}`\n"
+                f"📝 *Subject:* {item['subject']}\n"
+                + (f"🔗 {item.get('url','')}\n" if item.get("url") else "")
+                + f"\n{body_q}\n\n_(id: {oid})_")
         r = requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
                           json={"channel": ch, "text": text}, timeout=10).json()
         if r.get("ok"):
