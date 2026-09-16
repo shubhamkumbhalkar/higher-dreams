@@ -57,6 +57,7 @@ hn_fulltext_max: 60
 match_threshold: 70
 max_to_score: 40
 backend: local
+followup_days: 4          # draft a polite follow-up if no reply after this many days
 
 slack_webhook_file: "~/.opportunity-finder/slack_webhook"   # fallback digest only
 

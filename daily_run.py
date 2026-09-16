@@ -27,6 +27,7 @@ import fetchers
 import scorer
 import emailer
 import slack_approve
+import replies
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 logger = logging.getLogger(__name__)
@@ -62,6 +63,20 @@ def prescreen(opp, keywords):
     return sum(1 for k in keywords if k.lower() in hay)
 
 
+_US_HINT = re.compile(r"usa|united states|u\.s|, ca|, ny|, wa|, tx|, ma|seattle|san francisco|"
+                      r"new york|austin|boston|denver|chicago|remote us", re.I)
+
+
+def _prefilter(o) -> bool:
+    """Drop obvious non-fits before spending LLM calls: intern-only, and non-US onsite."""
+    t = (o.get("title", "") + " " + o.get("text", "")).lower()
+    if "intern" in t and not re.search(r"senior|staff|principal|sr\.|lead", t):
+        return False
+    if re.search(r"on-?site", t) and "remote" not in t and not _US_HINT.search(t):
+        return False
+    return True
+
+
 def send_slack(webhook_file, message):
     wf = Path(webhook_file).expanduser()
     if not wf.exists():
@@ -92,6 +107,7 @@ def main():
     ap.add_argument("--send", metavar="ID")
     ap.add_argument("--test-email", action="store_true")
     ap.add_argument("--check-slack", action="store_true")
+    ap.add_argument("--check-replies", action="store_true", help="Detect replies + queue follow-ups")
     ap.add_argument("--slack-post", action="store_true")
     args = ap.parse_args()
 
@@ -121,6 +137,23 @@ def main():
         return
     if args.send:
         print(emailer.send(["all"] if args.send == "all" else [args.send], ecfg, profile.get("resume_path", ""))); return
+    if args.check_replies:
+        new = replies.check_replies(ecfg, scfg)
+        fu = replies.draft_followups(ecfg, profile.get("followup_days", 4))
+        if fu and scfg.get("enabled"):
+            slack_approve.post_pending(scfg, ecfg)
+        print(f"Replies detected: {len(new)}; follow-ups queued: {fu}."); return
+
+    # Close the loop on every run: detect replies to sent outreach, queue follow-ups.
+    if not args.dry_run:
+        try:
+            replies.check_replies(ecfg, scfg)
+            _fu = replies.draft_followups(ecfg, profile.get("followup_days", 4))
+            if _fu and scfg.get("enabled"):
+                slack_approve.post_pending(scfg, ecfg)
+                logger.info("Queued %d follow-up card(s) for ✅", _fu)
+        except Exception as e:
+            logger.warning("reply/followup step failed: %s", e)
 
     keywords = profile.get("expertise_keywords", [])
     threshold = profile.get("match_threshold", 70)
@@ -132,7 +165,7 @@ def main():
     logger.info("Fetched %d hiring posts (with email) in %.1fs", len(items), time.time() - t0)
 
     new_items = [o for o in items if o["id"] not in seen]
-    ranked = sorted(new_items, key=lambda o: -prescreen(o, keywords))
+    ranked = sorted([o for o in new_items if _prefilter(o)], key=lambda o: -prescreen(o, keywords))
     candidates = [o for o in ranked if prescreen(o, keywords) >= 1][:max_to_score]
     logger.info("%d new, %d relevant candidates to score", len(new_items), len(candidates))
 
@@ -150,7 +183,8 @@ def main():
             o["_draft"] = ""
         else:
             logger.info("Scoring: %s", o["title"][:55])
-            res = scorer.score_opportunity(profile_summary, resume, o)
+            ctx = fetchers.fetch_company_context(o.get("company_url", "")) if o.get("company_url") else ""
+            res = scorer.score_opportunity(profile_summary, resume, o, ctx)
             o["_score"] = res.get("score", 0)
             o["_reasoning"] = res.get("match_reasoning", "")
             o["_draft"] = res.get("draft_message", "")
@@ -163,12 +197,23 @@ def main():
         print(f"Scanned {len(candidates)}, none cleared the {threshold} bar today."); return
 
     queued = 0
+    used_domains = set()
+    for _e in emailer._load(emailer.EMAILED, {}):
+        used_domains.add(_e.split("@")[-1].lower())
+    for _it in emailer._load(emailer.OUTBOX, {}).values():
+        _t = _it.get("to", "")
+        if "@" in _t:
+            used_domains.add(_t.split("@")[-1].lower())
     for o in matches:
         if o.get("email") and o.get("_draft"):
+            dom = o["email"].split("@")[-1].lower()
+            if dom in used_domains:
+                logger.info("skip (company already contacted): %s", dom); continue
             subject, body = emailer.build_email(o, ecfg)
             if re.search(r"<[^>]+>|\[[^\]]+\]|\{[^}]+\}", subject + " " + body):
                 logger.warning("skip (placeholder in draft): %s", o["title"][:45]); continue
             emailer.enqueue(o, subject, body, o["email"])
+            used_domains.add(dom)
             queued += 1
 
     if args.dry_run:
