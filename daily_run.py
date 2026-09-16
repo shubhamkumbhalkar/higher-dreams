@@ -138,20 +138,19 @@ def main():
     if args.send:
         print(emailer.send(["all"] if args.send == "all" else [args.send], ecfg, profile.get("resume_path", ""))); return
     if args.check_replies:
-        new = replies.check_replies(ecfg, scfg)
+        new = replies.check_replies(ecfg, scfg, profile)
         fu = replies.draft_followups(ecfg, profile.get("followup_days", 4))
-        if fu and scfg.get("enabled"):
+        if scfg.get("enabled"):
             slack_approve.post_pending(scfg, ecfg)
         print(f"Replies detected: {len(new)}; follow-ups queued: {fu}."); return
 
-    # Close the loop on every run: detect replies to sent outreach, queue follow-ups.
+    # Close the loop on every run: detect replies (auto-draft threaded response), queue follow-ups.
     if not args.dry_run:
         try:
-            replies.check_replies(ecfg, scfg)
-            _fu = replies.draft_followups(ecfg, profile.get("followup_days", 4))
-            if _fu and scfg.get("enabled"):
+            replies.check_replies(ecfg, scfg, profile)
+            replies.draft_followups(ecfg, profile.get("followup_days", 4))
+            if scfg.get("enabled"):
                 slack_approve.post_pending(scfg, ecfg)
-                logger.info("Queued %d follow-up card(s) for ✅", _fu)
         except Exception as e:
             logger.warning("reply/followup step failed: %s", e)
 

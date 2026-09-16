@@ -89,11 +89,14 @@ def _sent_today(emailed: dict) -> int:
     return sum(1 for v in emailed.values() if v.get("date") == _today())
 
 
-def _smtp_send(frm, pw, to, subject, body, attachment_path=""):
+def _smtp_send(frm, pw, to, subject, body, attachment_path="", in_reply_to=""):
     msg = EmailMessage()
     msg["From"] = frm
     msg["To"] = to
     msg["Subject"] = sanitize(subject)
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
     msg.set_content(sanitize(body))
     if attachment_path:
         ap = Path(attachment_path).expanduser()
@@ -128,7 +131,8 @@ def send(ids, ecfg: dict, resume_path: str = "") -> str:
         if _sent_today(emailed) >= maxday:
             out.append(f"  {oid}: skip — daily cap ({maxday}) reached"); continue
         try:
-            _smtp_send(frm, pw, to, item["subject"], item["body"], attach)
+            attach_this = "" if item.get("no_attach") else attach
+            _smtp_send(frm, pw, to, item["subject"], item["body"], attach_this, item.get("in_reply_to", ""))
             item["status"] = "sent"; item["sent"] = dt.datetime.now().isoformat()
             emailed[to] = {"date": _today(), "title": item["title"], "oid": oid}
             out.append(f"  {oid}: ✅ SENT to {to}")

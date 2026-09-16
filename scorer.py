@@ -70,3 +70,30 @@ def score_opportunity(profile_summary: str, resume: str, opp: dict, company_cont
     except Exception:
         res["score"] = 0
     return res
+
+
+def draft_reply(profile_summary: str, resume: str, context: str, their_message: str) -> str:
+    """Draft a warm reply to a recruiter/hiring-manager who responded to the outreach."""
+    prompt = (
+        "You are helping a candidate reply to a recruiter or hiring manager who responded to their "
+        "job-application outreach. Write the reply body only.\n\n"
+        f"CANDIDATE PROFILE (bio):\n{profile_summary}\n\n"
+        f"CANDIDATE RESUME (cite concrete strengths):\n'''{(resume or '')[:1500]}'''\n\n"
+        f"ROLE / ORIGINAL POST CONTEXT:\n'''{context[:800]}'''\n\n"
+        f"THEIR MESSAGE TO THE CANDIDATE:\n'''{their_message[:1400]}'''\n\n"
+        "Write a warm, concise reply of 4 to 7 sentences that: thanks them; directly answers any "
+        "questions or requests in their message; reaffirms specific enthusiasm for the company's mission; "
+        "and cites one concrete, relevant strength from the resume. The candidate prefers remote or "
+        "US-based work, so IF the role looks onsite or tied to a specific city, politely ask whether there "
+        "is remote flexibility or relocation support, framed positively (not as a dealbreaker). Propose a "
+        "clear next step such as a short call or sharing availability. "
+        "Do NOT claim you have already done something (booked a meeting, scheduled a call, picked a "
+        "time, or sent a document); instead OFFER to do it (for example, say you are happy to grab a "
+        "time or share availability). "
+        "Do NOT include a Subject line. Do NOT include a sign-off or signature. Use no em dashes or en "
+        "dashes, and no placeholders or brackets. Return ONLY the plain email body text."
+    )
+    body = _kiro(prompt).strip()
+    body = re.sub(r"(?im)^\s*subject:.*$", "", body)      # drop any stray subject line
+    body = re.sub(r"(?m)^\s*>\s?", "", body).strip()       # strip quote markers
+    return body
