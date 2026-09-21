@@ -20,29 +20,84 @@ expertise_keywords:
   - scalability
   - reliability
   - backend
+  - backend engineer
+  - backend developer
+  - software engineer
+  - software developer
+  - software development
+  - full stack
+  - fullstack
   - platform
+  - platform engineer
   - infrastructure
   - cloud
   - aws
+  - gcp
+  - azure
+  - serverless
+  - lambda
   - microservices
+  - api
+  - rest
+  - grpc
+  - graphql
+  - distributed
+  - event-driven
+  - streaming
+  - real-time
+  - high-throughput
+  - performance
+  - observability
   - java
   - python
   - rust
   - go
   - golang
+  - scala
+  - typescript
+  - node
   - kafka
   - kubernetes
+  - docker
+  - terraform
+  - postgres
+  - sql
+  - database
+  - redis
+  - dynamodb
+  - spark
   - devops
   - sre
+  - ci/cd
   - generative ai
   - genai
   - llm
-  - machine learning
   - "ai"
+  - ai engineer
+  - machine learning
+  - ml
+  - mlops
+  - ml engineer
+  - agents
+  - agentic
+  - rag
+  - nlp
+  - pytorch
+  - deep learning
+  - data engineer
+  - data engineering
+  - data platform
   - fintech
+  - payments
+  - lending
+  - banking
+  - trading
   - staff
+  - staff engineer
   - senior
   - principal
+  - tech lead
+  - lead engineer
 
 # HN "Who is Hiring?" source
 hn_max_posts: 80          # cap posts pulled from the monthly thread per run
