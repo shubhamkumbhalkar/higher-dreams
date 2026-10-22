@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 def _kiro(prompt: str, timeout: int = 160) -> str:
     try:
-        r = subprocess.run(["kiro-cli", "chat", prompt, "--legacy-ui", "--trust-tools=", "--agent", "gpu-minimal"],
+        r = subprocess.run(["kiro-cli", "chat", prompt, "--trust-tools=", "--agent", "gpu-minimal"],
                            capture_output=True, text=True, timeout=timeout)
         raw = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", r.stdout).replace("\r", "\n")
         return "\n".join(l for l in raw.split("\n")

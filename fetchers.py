@@ -149,11 +149,199 @@ def fetch_hn_fulltext(days=60, max_posts=60):
     return list(found.values())
 
 
+def _kw_hit(text: str, keywords) -> bool:
+    t = (text or "").lower()
+    return any(k.lower() in t for k in (keywords or []))
+
+
+_LEAD_REMOTE_OK = re.compile(r"remote|anywhere|worldwide|us[\s-]?remote|united states", re.I)
+
+
+def _lead_item(oid, title, company, apply_url, text, source):
+    """A job-board lead (no contact email — user applies via the URL)."""
+    title = _clean(title)[:180]
+    company = _clean(company)[:80]
+    label = f"{title} | {company}" if company else title
+    return {
+        "id": f"{source}_{oid}", "type": "lead", "source": source,
+        "title": label, "company": company, "email": "",
+        "apply_url": apply_url, "company_url": apply_url,
+        "url": apply_url, "text": (_clean(text)[:1600] or label),
+    }
+
+
+def fetch_remoteok(keywords, max_posts=60):
+    """RemoteOK public JSON feed (no auth). Remote roles, apply via URL."""
+    out = []
+    try:
+        data = requests.get("https://remoteok.com/api", headers=HEADERS, timeout=20).json()
+    except Exception as e:
+        logger.warning("RemoteOK fetch failed: %s", e)
+        return out
+    for j in data:
+        if not isinstance(j, dict) or not j.get("id"):
+            continue
+        blob = " ".join(str(j.get(k, "")) for k in ("position", "description", "tags", "company"))
+        if keywords and not _kw_hit(blob, keywords):
+            continue
+        it = _lead_item(j.get("id"), j.get("position", ""), j.get("company", ""),
+                        j.get("url", ""), j.get("description", "") or blob, "remoteok")
+        if it["apply_url"]:
+            out.append(it)
+        if len(out) >= max_posts:
+            break
+    return out
+
+
+def fetch_remotive(keywords, max_posts=60):
+    """Remotive public JSON API (no auth)."""
+    out = []
+    try:
+        data = requests.get("https://remotive.com/api/remote-jobs", params={"limit": 200},
+                            headers=HEADERS, timeout=20).json()
+    except Exception as e:
+        logger.warning("Remotive fetch failed: %s", e)
+        return out
+    for j in data.get("jobs", []):
+        blob = " ".join(str(j.get(k, "")) for k in ("title", "description", "category", "company_name"))
+        if keywords and not _kw_hit(blob, keywords):
+            continue
+        loc = str(j.get("candidate_required_location", ""))
+        if loc and not _LEAD_REMOTE_OK.search(loc) and "worldwide" not in loc.lower():
+            continue
+        it = _lead_item(j.get("id"), j.get("title", ""), j.get("company_name", ""),
+                        j.get("url", ""), j.get("description", "") or blob, "remotive")
+        if it["apply_url"]:
+            out.append(it)
+        if len(out) >= max_posts:
+            break
+    return out
+
+
+def fetch_arbeitnow(keywords, max_posts=60):
+    """Arbeitnow free job-board API (no auth)."""
+    out = []
+    try:
+        data = requests.get("https://www.arbeitnow.com/api/job-board-api",
+                            headers=HEADERS, timeout=20).json()
+    except Exception as e:
+        logger.warning("Arbeitnow fetch failed: %s", e)
+        return out
+    for j in data.get("data", []):
+        blob = " ".join(str(j.get(k, "")) for k in ("title", "description", "tags", "company_name"))
+        if keywords and not _kw_hit(blob, keywords):
+            continue
+        slug = j.get("slug") or j.get("url", "")
+        it = _lead_item(slug, j.get("title", ""), j.get("company_name", ""),
+                        j.get("url", ""), j.get("description", "") or blob, "arbeitnow")
+        if it["apply_url"]:
+            out.append(it)
+        if len(out) >= max_posts:
+            break
+    return out
+
+
+def fetch_jobicy(keywords, max_posts=60):
+    """Jobicy public JSON API (no auth). Remote jobs; apply via URL."""
+    out = []
+    try:
+        data = requests.get("https://jobicy.com/api/v2/remote-jobs",
+                            params={"count": 100}, headers=HEADERS, timeout=20).json()
+    except Exception as e:
+        logger.warning("Jobicy fetch failed: %s", e)
+        return out
+    for j in data.get("jobs", []):
+        blob = " ".join(str(j.get(k, "")) for k in ("jobTitle", "jobExcerpt", "jobIndustry", "companyName"))
+        if keywords and not _kw_hit(blob, keywords):
+            continue
+        it = _lead_item(j.get("id"), j.get("jobTitle", ""), j.get("companyName", ""),
+                        j.get("url", ""), j.get("jobExcerpt", "") or blob, "jobicy")
+        if it["apply_url"]:
+            out.append(it)
+        if len(out) >= max_posts:
+            break
+    return out
+
+
+def fetch_workingnomads(keywords, max_posts=60):
+    """Working Nomads public JSON API (no auth)."""
+    out = []
+    try:
+        data = requests.get("https://www.workingnomads.com/api/exposed_jobs/",
+                            headers=HEADERS, timeout=20).json()
+    except Exception as e:
+        logger.warning("Working Nomads fetch failed: %s", e)
+        return out
+    rows = data if isinstance(data, list) else data.get("jobs", [])
+    for j in rows:
+        blob = " ".join(str(j.get(k, "")) for k in ("title", "description", "category_name", "tags", "company_name"))
+        if keywords and not _kw_hit(blob, keywords):
+            continue
+        it = _lead_item(j.get("url", ""), j.get("title", ""), j.get("company_name", ""),
+                        j.get("url", ""), j.get("description", "") or blob, "workingnomads")
+        if it["apply_url"]:
+            out.append(it)
+        if len(out) >= max_posts:
+            break
+    return out
+
+
+def fetch_weworkremotely(keywords, max_posts=60):
+    """We Work Remotely public RSS (no auth). Parse the programming category feed."""
+    out = []
+    try:
+        r = requests.get("https://weworkremotely.com/categories/remote-programming-jobs.rss",
+                         headers=HEADERS, timeout=20)
+        if r.status_code != 200:
+            return out
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(r.content)
+        for item in root.iter("item"):
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            desc = (item.findtext("description") or "")
+            # WWR titles are "Company: Role"
+            company, _, role = title.partition(":")
+            role = (role or title).strip()
+            blob = f"{title} {desc}"
+            if keywords and not _kw_hit(blob, keywords):
+                continue
+            it = _lead_item(link or title, role, company.strip(), link, desc or blob, "weworkremotely")
+            if it["apply_url"]:
+                out.append(it)
+            if len(out) >= max_posts:
+                break
+    except Exception as e:
+        logger.warning("WeWorkRemotely fetch failed: %s", e)
+    return out
+
+
 def fetch_all(profile: dict):
     merged = {}
     for o in fetch_hn_hiring(profile.get("hn_max_posts", 80), profile.get("require_email", True)):
         merged[o["id"]] = o
     if profile.get("hn_fulltext_enabled", True):
         for o in fetch_hn_fulltext(profile.get("hn_fulltext_days", 60), profile.get("hn_fulltext_max", 60)):
+            merged.setdefault(o["id"], o)
+    kw = profile.get("expertise_keywords", [])
+    src = profile.get("job_boards", {}) or {}
+    cap = profile.get("job_board_max", 60)
+    if src.get("remoteok"):
+        for o in fetch_remoteok(kw, cap):
+            merged.setdefault(o["id"], o)
+    if src.get("remotive"):
+        for o in fetch_remotive(kw, cap):
+            merged.setdefault(o["id"], o)
+    if src.get("arbeitnow"):
+        for o in fetch_arbeitnow(kw, cap):
+            merged.setdefault(o["id"], o)
+    if src.get("jobicy"):
+        for o in fetch_jobicy(kw, cap):
+            merged.setdefault(o["id"], o)
+    if src.get("workingnomads"):
+        for o in fetch_workingnomads(kw, cap):
+            merged.setdefault(o["id"], o)
+    if src.get("weworkremotely"):
+        for o in fetch_weworkremotely(kw, cap):
             merged.setdefault(o["id"], o)
     return list(merged.values())

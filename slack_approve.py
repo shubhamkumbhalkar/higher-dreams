@@ -122,3 +122,34 @@ def poll_once(scfg, ecfg, resume_path="") -> list:
                     info["note"] = reason
                     _save(MSGS, msgs)
     return sent
+
+
+LEADS_POSTED = emailer.DATA / "leads_posted.json"
+
+
+def post_leads(scfg, leads) -> int:
+    """Post apply-yourself job-board leads (no email, no check-to-send). Deduped by lead id."""
+    tok = _token(scfg)
+    ch = scfg.get("channel_id", "")
+    if not (tok and ch):
+        return 0
+    done = set(_load(LEADS_POSTED, []))
+    n = 0
+    for o in leads:
+        lid = o.get("id", "")
+        if not lid or lid in done:
+            continue
+        why = (o.get("_reasoning", "") or "").strip()
+        why = (why[:240] + "\u2026") if len(why) > 240 else why
+        text = ("\U0001f517 *Job lead \u2014 apply directly (no email on file)*\n"
+                f"*{o.get('title','(role)')}*  \u00b7  fit {o.get('_score','?')}/100  \u00b7  _{o.get('source','')}_\n"
+                + (f"_{why}_\n" if why else "")
+                + f"\U0001f449 Apply: {o.get('apply_url','')}")
+        r = requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                          json={"channel": ch, "text": text, "unfurl_links": False}, timeout=10).json()
+        if r.get("ok"):
+            done.add(lid); n += 1
+        else:
+            logger.warning("lead post failed: %s", r.get("error"))
+    _save(LEADS_POSTED, sorted(done))
+    return n

@@ -109,8 +109,19 @@ hn_fulltext_enabled: true
 hn_fulltext_days: 60      # ignore posts older than this many days
 hn_fulltext_max: 60
 
+# Job-board APIs (no auth). These give an APPLY URL, not an email, so they surface as
+# "apply-yourself" lead cards in Slack (no ✅-to-send). Keyword-filtered by expertise_keywords.
+job_boards:
+  remoteok: true
+  remotive: true
+  arbeitnow: true
+  jobicy: true
+  workingnomads: true
+  weworkremotely: true
+job_board_max: 60         # cap leads pulled per board per run
+
 match_threshold: 70
-max_to_score: 40
+max_to_score: 1000
 backend: local
 followup_days: 4          # draft a polite follow-up if no reply after this many days
 

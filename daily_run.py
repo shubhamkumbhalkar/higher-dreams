@@ -228,6 +228,15 @@ def main():
                  "\n\n".join(format_one(o) for o in matches)
         send_slack(profile.get("slack_webhook_file", ""), digest)
 
+    # Job-board leads (no email): post as apply-yourself cards — no ✅-to-send path.
+    leads = [o for o in matches if not o.get("email") and o.get("apply_url")]
+    if leads and scfg.get("enabled"):
+        try:
+            posted_leads = slack_approve.post_leads(scfg, leads)
+            logger.info("Posted %d apply-yourself lead(s) to #higher-dreams", posted_leads)
+        except Exception as e:
+            logger.warning("lead post failed: %s", e)
+
     for o in candidates:
         seen.add(o["id"])
     save_seen(seen)
