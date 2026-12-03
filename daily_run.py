@@ -28,6 +28,7 @@ import scorer
 import emailer
 import slack_approve
 import replies
+import drafting_standard as ds
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 logger = logging.getLogger(__name__)
@@ -87,12 +88,19 @@ def send_slack(webhook_file, message):
         return False
 
 
+def draft_ready(o) -> bool:
+    """Only drafts that passed the drafting standard may be queued for ✅ approval."""
+    return o.get("_draft_status") == ds.READY
+
+
 def format_one(o):
     lines = [f"💼 *{o['_score']}* — {o['title']}", f"✉️ {o.get('email', '')}"]
     if o.get("_reasoning"):
         lines.append(f"✅ {o['_reasoning']}")
     if o.get("url"):
         lines.append(f"🔗 {o['url']}")
+    if o.get("_draft_status") and o["_draft_status"] != ds.READY:
+        lines.append(f"🔎 *{o['_draft_status']}* (not queued): " + "; ".join(o.get("_draft_issues", [])[:3]))
     if o.get("_draft"):
         lines.append("✍️ *Draft:*\n> " + o["_draft"].replace("\n", "\n> "))
     return "\n".join(lines)
@@ -183,10 +191,12 @@ def main():
         else:
             logger.info("Scoring: %s", o["title"][:55])
             ctx = fetchers.fetch_company_context(o.get("company_url", "")) if o.get("company_url") else ""
-            res = scorer.score_opportunity(profile_summary, resume, o, ctx)
+            res = scorer.score_opportunity(profile_summary, resume, o, ctx, profile.get("evidence_facts"))
             o["_score"] = res.get("score", 0)
             o["_reasoning"] = res.get("match_reasoning", "")
             o["_draft"] = res.get("draft_message", "")
+            o["_draft_status"] = res.get("draft_status", "")
+            o["_draft_issues"] = res.get("draft_issues", [])
         scored.append(o)
 
     matches = sorted([o for o in scored if o["_score"] >= threshold], key=lambda o: -o["_score"])
@@ -205,6 +215,9 @@ def main():
             used_domains.add(_t.split("@")[-1].lower())
     for o in matches:
         if o.get("email") and o.get("_draft"):
+            if not draft_ready(o):
+                logger.info("skip (draft %s: %s): %s", o.get("_draft_status") or "unreviewed",
+                            "; ".join(o.get("_draft_issues", [])[:3]), o["title"][:45]); continue
             dom = o["email"].split("@")[-1].lower()
             if dom in used_domains:
                 logger.info("skip (company already contacted): %s", dom); continue

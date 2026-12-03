@@ -43,3 +43,23 @@ also revives the ✅ reaction poller if it is not running.
 - Per-recipient dedupe, a daily cap (`email.max_per_day`), and an explicit `email.enabled` flag.
 - Reuses the shared Slack bot token and Gmail app password (local chmod-600 files, not in git).
 - `data/` (outbox, seen, message map) is gitignored.
+
+## Drafting standard
+
+Drafts follow `drafting_standard.py`, a stamped copy of `~/outreach-standard/drafting_standard.py`
+(see that README for the full rules and why each tool vendors a copy). `outreach_testkit.py` is
+the vendored test sandbox and parity check. Do not edit either copy here. Edit the canonical
+files and run `python3 ~/outreach-standard/sync.py`.
+
+- Job emails lead with the posting's actual work, use 2 or 3 facts selected from `profile_summary`,
+  the resume, and optional `evidence_facts`, allow one honest gap, and end with one ask.
+- Only `READY` drafts are queued. `NEEDS_RESEARCH` (thin posting) and `NEEDS_EDIT` (for example a
+  stack list or an ungrounded name) show a 🔎 line on the digest and are skipped.
+- Recruiter replies use the inbox-reply shape. A reply that fails the standard is not queued.
+- Unchanged: the static follow-up template, signatures, subjects, attachments, domain dedupe, caps.
+
+Tests (LLM, SMTP, Slack, and subprocess mocked, every `data/` path redirected to a temp dir, the real `data/` checked with `stat` only):
+
+```bash
+python3 -m unittest test_drafting_standard
+```
