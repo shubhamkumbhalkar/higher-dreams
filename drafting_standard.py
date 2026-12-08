@@ -1,4 +1,4 @@
-# GENERATED COPY of ~/outreach-standard/drafting_standard.py. Do not edit. canonical-sha256: e30fe4846d2c339690f1705ba91c8bc3becfe63ee4ad692c25072f0241275417
+# GENERATED COPY of ~/outreach-standard/drafting_standard.py. Do not edit. canonical-sha256: 23595afa6ab7487c2dc1f6088cbeaeb651def438e0c742c9268be9f10c5d725e
 """Context-first outreach drafting standard, shared by the five outreach tools.
 
 Canonical source: ~/outreach-standard/drafting_standard.py
@@ -206,9 +206,12 @@ _AFFILIATION = re.compile(
     r"\b(?i:at|with|from|joined|for|of|in)\s+((?:[A-Z][A-Za-z0-9&]+)(?:\s+[A-Z][A-Za-z0-9&]+)*)")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9+#']*")
 
-# Capitalized words a draft may use without a source: weekdays and time zones for availability.
+# Capitalized words a draft may use without a source: calendar terms and time zones for availability.
 PROPER_ALLOW = {
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
     "pacific", "eastern", "central", "mountain",
 }
 ACRONYM_ALLOW = {
@@ -292,6 +295,21 @@ def prompt_block(kind, words=None):
     lines += [f"- {swap.get(r, r)}" for r in _OUTPUT_RULES]
     lines.append(f"- Length: {lo} to {hi} words.")
     return "\n".join(lines)
+
+
+# Humanizer words may appear legitimately inside verified proper names.
+_BANNED_PROPER_EXCEPTIONS = {
+    "foster": re.compile(r"\b(?:UW\s+Foster|Foster\s+School(?:\s+of\s+Business)?)\b", re.I),
+}
+
+
+def _has_banned_use(text, phrase):
+    """True when a banned phrase appears outside a recognized proper name."""
+    scrubbed = text or ""
+    exception = _BANNED_PROPER_EXCEPTIONS.get(phrase)
+    if exception:
+        scrubbed = exception.sub(" ", scrubbed)
+    return _has_phrase(scrubbed.lower(), phrase)
 
 
 def _words(text):
@@ -592,7 +610,7 @@ def style_issues(kind, body, target_nums=frozenset()):
         if _has_phrase(low, p):
             issues.append(f"style: generic closer '{p}'")
     for p in INFLATED_LABELS + BANNED_WORDS:
-        if _has_phrase(low, p):
+        if _has_banned_use(body, p):
             issues.append(f"style: banned phrase '{p}'")
     if canon == "award":
         for p in AWARD_ADMIRATION:
@@ -641,7 +659,7 @@ def _subject_issues(subject, source_tok, source_nums):
     if ";" in subject:
         issues.append("subject: semicolon")
     for p in INFLATED_LABELS + BANNED_WORDS:
-        if _has_phrase(low, p):
+        if _has_banned_use(subject, p):
             issues.append(f"subject: banned phrase '{p}'")
     if _PLACEHOLDER.search(subject):
         issues.append("subject: placeholder text")
