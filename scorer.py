@@ -40,6 +40,23 @@ def _parse_json(raw: str) -> dict:
         return {}
 
 
+def _as_text(value, limit=400) -> str:
+    """A model-supplied prose field as a string. Anything else becomes "" (fail closed).
+
+    A dict, list, or null in match_reasoning used to reach a Slack card and an f-string as-is.
+    """
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _as_issue_list(value) -> list:
+    """A model- or reviewer-supplied issues field as a list of strings."""
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+    return []
+
+
 def job_target(opp: dict, company_context: str = "") -> dict:
     """Target context for the drafting standard: company/role names plus posting text."""
     head = [p.strip() for p in (opp.get("title") or "").split("|") if p.strip()]
@@ -54,16 +71,19 @@ def candidate_evidence(profile_summary: str, resume: str, extra_facts=None) -> l
 
 
 def _apply_standard(res: dict, kind: str, target: dict, evidence: list) -> dict:
-    """Gate the LLM draft. Only READY drafts keep a sendable draft_message.
+    """Gate the LLM draft and normalize every field a card or the outbox reads.
 
-    A model can return a dict, list, or null as draft_message. It is stored as "" so cards and
-    the outbox only ever see a string.
+    A model can return a dict, list, or null for any key. draft_message is stored as "" unless
+    it is a string, match_reasoning and how_to_apply as "", and draft_issues as a list of
+    strings, so a malformed sibling field fails closed instead of crashing the batch.
     """
     draft = res.get("draft_message")
     res["draft_message"] = draft if isinstance(draft, str) else ""
+    res["match_reasoning"] = _as_text(res.get("match_reasoning"))
+    res["how_to_apply"] = _as_text(res.get("how_to_apply"), 200)
     review = ds.review_draft(kind, res["draft_message"], target, evidence)
     res["draft_status"] = review["status"]
-    res["draft_issues"] = review["issues"] or review["missing"]
+    res["draft_issues"] = _as_issue_list(review["issues"] or review["missing"])
     if review["status"] == ds.NEEDS_RESEARCH:
         res["draft_message"] = ""
     return res

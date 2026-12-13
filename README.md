@@ -53,8 +53,15 @@ files and run `python3 ~/outreach-standard/sync.py`.
 
 - Job emails lead with the posting's actual work, use 2 or 3 facts selected from `profile_summary`,
   the resume, and optional `evidence_facts`, allow one honest gap, and end with one ask.
-- Only `READY` drafts are queued. `NEEDS_RESEARCH` (thin posting) and `NEEDS_EDIT` (for example a
-  stack list or an ungrounded name) show a 🔎 line on the digest and are skipped.
+- Only `READY` drafts are queued. A `NEEDS_RESEARCH` (thin posting) or `NEEDS_EDIT` (for example a
+  stack list or an ungrounded name) match is never queued, and is posted to `#higher-dreams` as a
+  non-actionable 🔎 card with its status, issue count, and draft, so a run that queues one good
+  draft and blocks four still shows the four. The branch reads the draft *status*: `NEEDS_RESEARCH`
+  blanks the draft text by design, so a truthiness check on the draft hid exactly those matches.
+- A blocked match is not marked seen. It is re-scored on the next `MAX_DRAFT_RETRIES` runs (HN
+  postings grow through the month), counted in gitignored `data/draft_retries.json`, then marked
+  reviewed so the candidate set stays bounded. Each blocked match is carded once
+  (`data/blocked_posted.json`).
 - Recruiter replies use the inbox-reply shape. A reply that fails the standard is not queued.
 - Unchanged: the static follow-up template, signatures, subjects, attachments, domain dedupe, caps.
 

@@ -125,6 +125,46 @@ def poll_once(scfg, ecfg, resume_path="") -> list:
 
 
 LEADS_POSTED = emailer.DATA / "leads_posted.json"
+BLOCKED_POSTED = emailer.DATA / "blocked_posted.json"
+
+
+def post_blocked(scfg, items) -> int:
+    """Post one non-actionable card per high-fit match whose draft the standard refused.
+
+    There is no ✅-to-send path here and nothing is enqueued. The card exists so a
+    NEEDS_EDIT or NEEDS_RESEARCH match stays visible on a run that also queued READY drafts,
+    instead of only appearing in the log. Deduped by match id, so a match that is retried on
+    later runs is surfaced once.
+    """
+    tok = _token(scfg)
+    ch = scfg.get("channel_id", "")
+    if not (tok and ch):
+        logger.warning("slack_bot not fully configured (token/channel)"); return 0
+    done = set(_load(BLOCKED_POSTED, []))
+    n = 0
+    for o in items:
+        oid = o.get("id", "")
+        if not oid or oid in done:
+            continue
+        issues = [i for i in (o.get("_draft_issues") or []) if isinstance(i, str)]
+        draft = o.get("_draft") if isinstance(o.get("_draft"), str) else ""
+        text = ("\U0001f50e *Draft blocked \u2014 review and send it yourself (no :white_check_mark: path)*\n"
+                f"*{o.get('title', '(role)')}*  \u00b7  fit {o.get('_score', '?')}/100\n"
+                + (f"\u2709\ufe0f To: `{o['email']}`\n" if o.get("email") else "")
+                + f"\U0001f6ab *{o.get('_draft_status') or 'no draft'}* \u00b7 {len(issues)} issue(s): "
+                + ("; ".join(issues[:5]) if issues else "(none recorded)") + "\n"
+                + (f"\U0001f517 {o['url']}\n" if o.get("url") else "")
+                + ("\n\u270d\ufe0f *Draft (not sendable):*\n"
+                   + "\n".join("> " + l for l in draft[:1200].splitlines()) if draft else ""))
+        r = requests.post(f"{API}/chat.postMessage", headers=_hdr(tok),
+                          json={"channel": ch, "text": text, "unfurl_links": False}, timeout=10).json()
+        if r.get("ok"):
+            done.add(oid)
+            n += 1
+        else:
+            logger.warning("blocked-draft post failed: %s", r.get("error"))
+    _save(BLOCKED_POSTED, sorted(done))
+    return n
 
 
 def post_leads(scfg, leads) -> int:

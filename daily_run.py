@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 SCRIPT_DIR = Path(__file__).parent
 DATA_DIR = SCRIPT_DIR / "data"
 SEEN_FILE = DATA_DIR / "seen_ids.json"
+RETRY_FILE = DATA_DIR / "draft_retries.json"
+# A match whose draft the standard refused is retried on later runs (the posting usually grows
+# through the month), then marked reviewed so the backlog cannot grow without bound.
+MAX_DRAFT_RETRIES = 3
+BLOCKED_STATUSES = (ds.NEEDS_EDIT, ds.NEEDS_RESEARCH)
 
 
 def load_seen() -> set:
@@ -44,6 +49,23 @@ def load_seen() -> set:
 def save_seen(seen: set):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SEEN_FILE.write_text(json.dumps(sorted(seen), indent=2))
+
+
+def load_retries() -> dict:
+    """{match id: how many runs its draft has been blocked}. Absent once the match is seen."""
+    if not RETRY_FILE.exists():
+        return {}
+    try:
+        data = json.loads(RETRY_FILE.read_text())
+    except Exception:
+        return {}
+    return ({k: int(v) for k, v in data.items() if isinstance(v, int) and not isinstance(v, bool)}
+            if isinstance(data, dict) else {})
+
+
+def save_retries(retries: dict):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    RETRY_FILE.write_text(json.dumps(retries, indent=2, sort_keys=True))
 
 
 def extract_resume(path: str) -> str:
@@ -93,16 +115,57 @@ def draft_ready(o) -> bool:
     return o.get("_draft_status") == ds.READY
 
 
+def draft_blocked(o) -> bool:
+    """A high-fit match the standard refused: surfaced on a card, never queued.
+
+    This reads the status, not the draft text. NEEDS_RESEARCH blanks the draft by design, so a
+    truthiness check on the draft hid exactly the drafts that most need a human to see them.
+    """
+    return o.get("_draft_status") in BLOCKED_STATUSES
+
+
+def update_seen_and_retries(seen: set, candidates, blocked_ids: set, retries: dict) -> dict:
+    """Add to `seen` what this run finished with, and return the new retry counts.
+
+    A blocked match is not silently marked seen: it stays unseen so the next run re-scores it
+    against a posting that has usually grown, up to MAX_DRAFT_RETRIES runs. On the last attempt
+    it becomes terminal (reviewed) and is marked seen, so the candidate set stays bounded.
+    Everything else (queued, skipped as a duplicate domain, or below the draft bar) is seen now.
+    """
+    for o in candidates:
+        oid = o.get("id", "")
+        if not oid:
+            continue
+        if oid not in blocked_ids:
+            seen.add(oid)
+            retries.pop(oid, None)
+            continue
+        tries = retries.get(oid, 0) + 1
+        if tries >= MAX_DRAFT_RETRIES:
+            logger.info("draft blocked on %d runs, marking reviewed (terminal): %s", tries, oid)
+            seen.add(oid)
+            retries.pop(oid, None)
+        else:
+            logger.info("draft blocked (attempt %d of %d), will retry next run: %s",
+                        tries, MAX_DRAFT_RETRIES, oid)
+            retries[oid] = tries
+    return retries
+
+
 def format_one(o):
     lines = [f"💼 *{o['_score']}* — {o['title']}", f"✉️ {o.get('email', '')}"]
-    if o.get("_reasoning"):
-        lines.append(f"✅ {o['_reasoning']}")
+    reasoning = o.get("_reasoning")
+    if isinstance(reasoning, str) and reasoning:
+        lines.append(f"✅ {reasoning}")
     if o.get("url"):
         lines.append(f"🔗 {o['url']}")
-    if o.get("_draft_status") and o["_draft_status"] != ds.READY:
-        lines.append(f"🔎 *{o['_draft_status']}* (not queued): " + "; ".join(o.get("_draft_issues", [])[:3]))
-    if o.get("_draft"):
-        lines.append("✍️ *Draft:*\n> " + o["_draft"].replace("\n", "\n> "))
+    if draft_blocked(o):
+        issues = [i for i in (o.get("_draft_issues") or []) if isinstance(i, str)]
+        lines.append(f"🔎 *{o['_draft_status']}* (not queued, {len(issues)} issue(s)): "
+                     + "; ".join(issues[:3]))
+    draft = o.get("_draft")
+    if isinstance(draft, str) and draft:
+        lines.append("✍️ *Draft:*\n> " + draft.replace("\n", "\n> "))
     return "\n".join(lines)
 
 
@@ -206,6 +269,7 @@ def main():
         print(f"Scanned {len(candidates)}, none cleared the {threshold} bar today."); return
 
     queued = 0
+    blocked = []
     used_domains = set()
     for _e in emailer._load(emailer.EMAILED, {}):
         used_domains.add(_e.split("@")[-1].lower())
@@ -214,27 +278,39 @@ def main():
         if "@" in _t:
             used_domains.add(_t.split("@")[-1].lower())
     for o in matches:
-        if o.get("email") and o.get("_draft"):
-            if not draft_ready(o):
-                logger.info("skip (draft %s: %s): %s", o.get("_draft_status") or "unreviewed",
-                            "; ".join(o.get("_draft_issues", [])[:3]), o["title"][:45]); continue
-            dom = o["email"].split("@")[-1].lower()
-            if dom in used_domains:
-                logger.info("skip (company already contacted): %s", dom); continue
-            subject, body = emailer.build_email(o, ecfg)
-            if re.search(r"<[^>]+>|\[[^\]]+\]|\{[^}]+\}", subject + " " + body):
-                logger.warning("skip (placeholder in draft): %s", o["title"][:45]); continue
-            emailer.enqueue(o, subject, body, o["email"])
-            used_domains.add(dom)
-            queued += 1
+        if not o.get("email"):
+            continue
+        if draft_blocked(o):
+            logger.info("blocked (draft %s: %s): %s", o["_draft_status"],
+                        "; ".join(o.get("_draft_issues", [])[:3]), o["title"][:45])
+            blocked.append(o)
+            continue
+        if not draft_ready(o):
+            logger.info("skip (draft unreviewed): %s", o["title"][:45]); continue
+        dom = o["email"].split("@")[-1].lower()
+        if dom in used_domains:
+            logger.info("skip (company already contacted): %s", dom); continue
+        subject, body = emailer.build_email(o, ecfg)
+        if re.search(r"<[^>]+>|\[[^\]]+\]|\{[^}]+\}", subject + " " + body):
+            logger.warning("skip (placeholder in draft): %s", o["title"][:45]); continue
+        emailer.enqueue(o, subject, body, o["email"])
+        used_domains.add(dom)
+        queued += 1
 
     if args.dry_run:
-        print(f"{len(matches)} matches, {queued} drafts queued\n\n" + "\n\n".join(format_one(o) for o in matches))
+        print(f"{len(matches)} matches, {queued} drafts queued, {len(blocked)} blocked\n\n"
+              + "\n\n".join(format_one(o) for o in matches))
         return
 
-    if scfg.get("enabled") and queued:
-        posted = slack_approve.post_pending(scfg, ecfg)
-        logger.info("Posted %d job outreach card(s) to #higher-dreams", posted)
+    if scfg.get("enabled") and (queued or blocked):
+        if queued:
+            posted = slack_approve.post_pending(scfg, ecfg)
+            logger.info("Posted %d job outreach card(s) to #higher-dreams", posted)
+        if blocked:
+            # Blocked drafts get their own non-actionable cards in the same channel, so a run
+            # that queues one READY draft and blocks four does not hide the four.
+            posted_blocked = slack_approve.post_blocked(scfg, blocked)
+            logger.info("Posted %d blocked-draft card(s) to #higher-dreams", posted_blocked)
     else:
         from datetime import datetime
         digest = f"💼 *{len(matches)} hiring matches — {datetime.now().strftime('%b %d')}*\n\n" + \
@@ -250,8 +326,7 @@ def main():
         except Exception as e:
             logger.warning("lead post failed: %s", e)
 
-    for o in candidates:
-        seen.add(o["id"])
+    save_retries(update_seen_and_retries(seen, candidates, {o["id"] for o in blocked}, load_retries()))
     save_seen(seen)
 
 

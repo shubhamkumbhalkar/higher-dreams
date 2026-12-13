@@ -147,3 +147,36 @@ email:
     Shubham Kumbhalkar
     SDE II @ Amazon · Distributed Systems & AI
     https://shubhamkumbhalkar.github.io  ·  https://www.linkedin.com/in/shubham-kumbhalkar/
+
+# Direct ATS boards (Greenhouse/Ashby) -> posted to #opportunities as apply-yourself cards
+# with a short, humanized "why I want to join" note. No email is sent for these.
+ats_boards:
+  enabled: true
+  channel_id: "C0C1K3ZTX2L"      # #opportunities
+  why_join: true                  # draft a "why join" note per lead (local LLM)
+  max_per_company: 12
+  max_post_per_run: 12            # cap NEW cards posted per run (keeps the channel readable)
+  greenhouse:
+    - anthropic
+    - airbnb
+    - stripe
+    - databricks
+    - coinbase
+    - robinhood
+    - brex
+    - instacart
+    - pinterest
+    - dropbox
+    - reddit
+    - cloudflare
+    - datadog
+    - mongodb
+    - figma
+    - gusto
+  ashby:
+    - openai
+    - ramp
+    - linear
+    - notion
+    - cohere
+    - runway

@@ -316,6 +316,112 @@ def fetch_weworkremotely(keywords, max_posts=60):
     return out
 
 
+# ---- Direct ATS boards (Greenhouse / Ashby): curated companies, apply-yourself leads ----
+_US_STATES = ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO "
+              "MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC").split()
+_US_STRONG = re.compile(r"united states|\bu\.?s\.?a?\b|,\s*(" + "|".join(_US_STATES) + r")\b"
+                        r"|new york|san francisco|seattle|boston|austin|chicago|los angeles|denver|"
+                        r"atlanta|washington|portland|dallas|houston|miami|bay area|mountain view|"
+                        r"palo alto|sunnyvale|san jose|bellevue|redmond|menlo park", re.I)
+_NON_US = re.compile(r"\b(india|mexico|canada|united kingdom|u\.?k\.?|england|london|ireland|dublin|"
+                     r"germany|berlin|munich|france|paris|spain|madrid|barcelona|poland|warsaw|krakow|"
+                     r"brazil|australia|singapore|japan|tokyo|netherlands|amsterdam|portugal|lisbon|"
+                     r"israel|tel aviv|bangalore|bengaluru|hyderabad|pune|gurgaon|toronto|vancouver|"
+                     r"emea|apac|latam|romania|bucharest|ukraine|philippines|argentina|colombia|"
+                     r"new zealand|south africa|sweden|stockholm|switzerland|zurich|italy|norway|"
+                     r"denmark|finland|austria|belgium|czech|hungary|greece|turkey|uae|dubai|korea|"
+                     r"seoul|china|shanghai|taiwan|vietnam|indonesia|malaysia|thailand|hong kong)\b", re.I)
+_JUNIOR_RE = re.compile(r"\b(intern|internship|new[\s-]?grad|university grad|co-?op|apprentice|"
+                        r"entry[\s-]?level|early career|graduate program|working student)\b", re.I)
+# Precise, senior/relevant role match (word-boundary; avoids substring noise like 'go' in Chicago)
+_ROLE_RE = re.compile(r"\b(software engineer|software development engineer|software developer|"
+                      r"backend|back[\s-]?end|distributed systems|platform engineer|infrastructure engineer|"
+                      r"systems engineer|site reliability|sre|cloud engineer|principal engineer|"
+                      r"staff engineer|senior engineer|senior software|lead engineer|engineering lead|"
+                      r"machine learning engineer|ml engineer|ai engineer|applied scientist|"
+                      r"data engineer|security engineer|fullstack|full[\s-]?stack)\b", re.I)
+# Exclude go-to-market / non-engineering titles that can slip through (e.g. "Solutions Architect").
+_NONENG_RE = re.compile(r"\b(solutions? architect|\bsales\b|account executive|customer success|recruit|"
+                        r"marketing|designer|product manager|program manager|developer advocate|"
+                        r"people partner|\btalent\b|go[\s-]?to[\s-]?market|forward deployed)\b", re.I)
+
+
+def _us_or_remote(loc: str, is_remote: bool = False) -> bool:
+    l = (loc or "").lower()
+    if _NON_US.search(l) and not _US_STRONG.search(l):   # e.g. "Remote - India"
+        return False
+    if is_remote:
+        return True
+    return bool(_US_STRONG.search(l) or "remote" in l or "anywhere" in l)
+
+
+def fetch_greenhouse(companies, max_per=15):
+    """Public Greenhouse board API per company. Apply-yourself leads (no email)."""
+    out = []
+    for token in companies or []:
+        try:
+            data = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+                                headers=HEADERS, timeout=20).json()
+        except Exception as e:
+            logger.warning("Greenhouse %s failed: %s", token, e)
+            continue
+        n = 0
+        for j in data.get("jobs", []):
+            title = j.get("title", "")
+            if not _ROLE_RE.search(title) or _JUNIOR_RE.search(title) or _NONENG_RE.search(title):
+                continue
+            loc = (j.get("location") or {}).get("name", "")
+            if not _us_or_remote(loc):
+                continue
+            url = j.get("absolute_url", "")
+            if not url:
+                continue
+            company = j.get("company_name") or token.replace("-", " ").title()
+            it = _lead_item(j.get("id"), title, company, url, f"{title} at {company}. Location: {loc}", "greenhouse")
+            it["location"] = loc
+            it["posted_at"] = (j.get("updated_at") or j.get("first_published") or "")[:10]
+            out.append(it)
+            n += 1
+            if n >= max_per:
+                break
+    return out
+
+
+def fetch_ashby(companies, max_per=15):
+    """Public Ashby posting API per company. Apply-yourself leads (no email)."""
+    out = []
+    for name in companies or []:
+        try:
+            data = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{name}",
+                                headers=HEADERS, timeout=20).json()
+        except Exception as e:
+            logger.warning("Ashby %s failed: %s", name, e)
+            continue
+        if not isinstance(data, dict):
+            continue
+        n = 0
+        for j in data.get("jobs", []):
+            title = j.get("title", "")
+            if not _ROLE_RE.search(title) or _JUNIOR_RE.search(title) or _NONENG_RE.search(title):
+                continue
+            loc = j.get("location", "") or ""
+            if not _us_or_remote(loc, bool(j.get("isRemote"))):
+                continue
+            url = j.get("applyUrl") or j.get("jobUrl", "")
+            if not url:
+                continue
+            company = name.replace("-", " ").title()
+            snippet = _clean(j.get("descriptionPlain", ""))[:600] or f"{title} at {company}"
+            it = _lead_item(j.get("id"), title, company, url, snippet, "ashby")
+            it["location"] = loc
+            it["posted_at"] = (j.get("publishedAt") or "")[:10]
+            out.append(it)
+            n += 1
+            if n >= max_per:
+                break
+    return out
+
+
 def fetch_all(profile: dict):
     merged = {}
     for o in fetch_hn_hiring(profile.get("hn_max_posts", 80), profile.get("require_email", True)):

@@ -1,4 +1,4 @@
-# GENERATED COPY of ~/outreach-standard/drafting_standard.py. Do not edit. canonical-sha256: 23595afa6ab7487c2dc1f6088cbeaeb651def438e0c742c9268be9f10c5d725e
+# GENERATED COPY of ~/outreach-standard/drafting_standard.py. Do not edit. canonical-sha256: c1dce75532da6bff068cf44f3012a8631b5e2ca87d1f8f45825976f4a17d7aac
 """Context-first outreach drafting standard, shared by the five outreach tools.
 
 Canonical source: ~/outreach-standard/drafting_standard.py
@@ -24,13 +24,14 @@ Pure standard library, no I/O, no network. Safe to import from tests.
 """
 import re
 
-STANDARD_VERSION = "1.3.0"
+STANDARD_VERSION = "1.5.0"
 
 READY = "READY"
 NEEDS_RESEARCH = "NEEDS_RESEARCH"
 NEEDS_EDIT = "NEEDS_EDIT"
 
 DEFAULT_WORDS = (140, 240)
+JUDGE_WORDS = (100, 240)
 WORD_SLACK = 0.10
 MAX_CANDIDATE_NUMBERS = 4
 MAX_FACTS = 3
@@ -65,7 +66,9 @@ SHAPES = {
             _STEP_ASK,
         ],
         "min_detail_words": 5,
-        "words": DEFAULT_WORDS,
+        # A cold judging email is naturally shorter than a job pitch: the sent corpus runs
+        # 96 to 262 words with a median of 139, so a 140 floor rejects a fifth of good drafts.
+        "words": JUDGE_WORDS,
         "require_ask": True,
         "require_proof": True,
         "judging_proof": True,
@@ -191,6 +194,19 @@ _ASK = re.compile(
 _ANSWER_START = re.compile(
     r"^(yes|no|sure|absolutely|happy to|glad to|i can|i can't|i cannot|i'd be|i would be|"
     r"that works|works for me|count me in|i'm in|unfortunately|thanks, (yes|no))\b", re.I)
+# An explicit request addressed to the reader: a question, or a direct ask. A short message that
+# asks for one thing is answerable even when it carries few content words, so an answer-first
+# reply to it is not blocked for thin context. See _is_short_request.
+_EXPLICIT_REQUEST = re.compile(
+    r"\?|\b(can|could|would|will)\s+(you|we|i)\b|\bare\s+you\s+(free|available|around|able)\b|"
+    r"\b(please|let me know|confirm|reschedule|resend|send me|send over|share)\b", re.I)
+# Signals (content words plus date and time expressions) a short request must carry before an
+# answer-first reply may be drafted for it.
+ANSWER_FIRST_MIN_SIGNALS = 2
+# The words that make a message read as a request. They say nothing about what is being asked,
+# so they are not counted as signals: "Please confirm." stays too thin to answer.
+_REQUEST_WORDS = set("please confirm reschedule resend send share let know "
+                     "available free around able".split())
 _BIO_OPEN = re.compile(
     r"^(i am an?|i'm an?|my name is|as an? |with \d+|having (spent|worked|built)|i have \d+|"
     r"i've spent \d+|i've been an?)\b", re.I)
@@ -219,6 +235,12 @@ ACRONYM_ALLOW = {
     "VP", "PM", "IT", "QA", "UI", "UX", "PR", "ETA", "TBD", "PS", "EST", "PST", "CST", "ET", "PT",
     "GENAI", "LINKEDIN", "GITHUB",
 }
+# Window sizes used to read an acronym's expansion out of the source text. 3 is the shortest
+# that is worth deriving: a 2-letter initialism matches too many word pairs by accident.
+EXPANSION_MIN_WORDS = 3
+EXPANSION_MAX_WORDS = 6
+_EXPANSION_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_EXPANSION_BREAK = re.compile(r"[.;:!?\n()]")
 STOPWORDS = set("""
 a about above after again against all also am an and any are as at be because been before being
 below between both but by can could did do does doing down during each few for from further had
@@ -234,6 +256,7 @@ engineering senior staff software developer full time full-time remote onsite lo
 events hackathon hackathons conference podcast episode episodes themes theme dates date latest
 details detail apply application deadline call papers speakers judges judging award awards
 category categories query queries reporter journalist outlet story looking seeking email
+serve serving judge mentor mentors contacting contact organizer organizers website page
 """.split())
 
 _RULE_FACTS = ("Use only 2 or 3 facts from CANDIDATE EVIDENCE, the ones that most directly support this pitch. "
@@ -330,18 +353,71 @@ def _norm_number(tok):
     return tok.replace("$", "").replace(",", "").replace("+", "").replace(" ", "").lower().rstrip(".")
 
 
-def _numbers(text):
+# Written-out magnitudes and percent words, so "500K" and "500,000", "+22%" and "22 percent",
+# "$1.1M" and "$1.1 million" compare equal. Only the format is normalized: 465,183 and 500,000
+# stay different numbers.
+_WORD_UNIT = re.compile(r"^\s*(percent|pct|per\s?cent|thousand|million|billion)\b", re.I)
+_MAGNITUDE = {"k": 1000, "thousand": 1000, "m": 1000000, "million": 1000000,
+              "b": 1000000000, "billion": 1000000000}
+_DIGITS = re.compile(r"\d[\d.]*")
+
+
+def _number_key(display, word_unit=""):
+    """Canonical value for one number token, so equivalent formats share a key.
+
+    "500k" and "500000" both give "500000"; "22%" and "22" + "percent" both give "22%";
+    "1.1m" and "1.1" + "million" both give "1100000". An unrecognized token keeps its display
+    form, so nothing is silently treated as equal to something else.
+    """
+    digits = _DIGITS.search(display or "")
+    if not digits:
+        return display
+    try:
+        value = float(digits.group(0).rstrip("."))
+    except ValueError:
+        return display
+    suffix = display[digits.end():].lower()
+    unit = (word_unit or "").lower().replace(" ", "")
+    percent = "%" in suffix or unit in ("percent", "pct")
+    times = suffix.endswith("x")
+    value *= _MAGNITUDE.get(suffix.strip("%x") or unit, 1)
+    core = str(int(value)) if value == int(value) else ("%f" % value).rstrip("0").rstrip(".")
+    return core + ("%" if percent else "") + ("x" if times else "")
+
+
+def _number_entries(text):
+    """(display, key, start, end) for every number in text. display is what a message shows."""
     out = []
-    for m in _NUMBER.finditer(text or ""):
-        n = _norm_number(m.group(0).rstrip(","))
-        if n:
-            out.append(n)
+    text = text or ""
+    for m in _NUMBER.finditer(text):
+        display = _norm_number(m.group(0).rstrip(","))
+        if not display:
+            continue
+        unit = _WORD_UNIT.match(text[m.end():])
+        out.append((display, _number_key(display, unit.group(1) if unit else ""),
+                    m.start(), m.end()))
     return out
 
 
+def _numbers(text):
+    return [display for display, _, _, _ in _number_entries(text)]
+
+
+def number_keys(text):
+    """Canonical values of every number in text. Grounding compares these, not raw tokens."""
+    return {key for _, key, _, _ in _number_entries(text)}
+
+
 def _target_text(target):
+    """Target text a draft may ground names and numbers against.
+
+    "ground_only" carries fields that prove a name or a date is real (the event URL, the apply
+    link) but say nothing about what the event is. context_status deliberately ignores it, so a
+    URL can never make a contentless listing look specific.
+    """
     names = target.get("names") or []
-    return " ".join([*(n for n in names if n), target.get("detail", "") or ""])
+    return " ".join([*(n for n in names if n), target.get("detail", "") or "",
+                     target.get("ground_only", "") or ""])
 
 
 def split_facts(text):
@@ -391,20 +467,46 @@ def facts_block(facts):
     return "\n".join(f"({i}) {f}" for i, f in enumerate(facts, 1)) or "(none supplied)"
 
 
+def _is_short_request(detail):
+    """True when a short message still asks for something specific enough to answer.
+
+    "Can we move the call to 3pm Thursday?" keeps two content words once the generic ones are
+    dropped, below every kind's detail bar, yet it is a direct request with a day and a time in
+    it, and an answer-first reply can answer exactly that. Date and time expressions count as
+    signals here because a reschedule request is mostly made of them. A contentless "ok", or a
+    request with nothing in it such as "can you?", has no signal and stays NEEDS_RESEARCH.
+
+    _DATE_STRONG is defined further down with the other date patterns; it is read at call time.
+    """
+    if not _EXPLICIT_REQUEST.search(detail or ""):
+        return False
+    tokens = _content_tokens(detail) - GENERIC_TARGET_WORDS - _REQUEST_WORDS
+    dates = {m.group(0).strip().lower() for m in _DATE_STRONG.finditer(detail or "")}
+    return len(tokens | dates) >= ANSWER_FIRST_MIN_SIGNALS
+
+
 def context_status(kind, target):
     """Decide whether the target context is specific enough to draft against.
 
     target = {"names": [org, role, event, outlet, sender...], "detail": "posting / query / message text"}
     Returns {"status": READY | NEEDS_RESEARCH, "missing": [reasons]}.
+
+    An answer-first kind (an inbox reply) also accepts a short explicit request, since a reply
+    answers what the sender asked rather than describing the target.
     """
     _, shape = shape_for(kind)
     need = shape["min_detail_words"] if shape else 5
+    answer_first = bool(shape and shape.get("answer_first"))
     names = [n for n in (target.get("names") or []) if n and n.strip()]
-    detail_tokens = _content_tokens(target.get("detail", "")) - GENERIC_TARGET_WORDS
+    detail = target.get("detail", "") or ""
+    detail_tokens = _content_tokens(detail) - GENERIC_TARGET_WORDS
     missing = []
-    if not names and (not shape or not shape.get("answer_first")):
+    if not names and not answer_first:
         missing.append("no named target (organization, role, event, outlet, or award)")
-    if len(detail_tokens) < need:
+    thin = len(detail_tokens) < need
+    if thin and answer_first and _is_short_request(detail):
+        thin = False
+    if thin:
         missing.append(f"target detail too thin ({len(detail_tokens)} specific words, need {need})")
     return {"status": NEEDS_RESEARCH if missing else READY, "missing": missing}
 
@@ -435,7 +537,7 @@ def _tokens(text):
 
 def _evidence_anchors(sentence, target_tok, target_nums, evidence_tok, evidence_nums):
     """Numbers and capitalized names in the sentence that come from evidence, not the target."""
-    anchors = {n for n in _numbers(sentence) if n in evidence_nums and n not in target_nums}
+    anchors = {n for n in number_keys(sentence) if n in evidence_nums and n not in target_nums}
     for w in re.findall(r"\b[A-Z][A-Za-z0-9&]{2,}\b", sentence):
         wl = w.lower()
         if wl not in STOPWORDS and wl in evidence_tok and wl not in target_tok:
@@ -491,11 +593,56 @@ _CLAIM_GROUP_VERB = re.compile(
 # Names right after a first-person possessive: "My Kafka experience", "our AWS migration".
 _CLAIM_POSSESSIVE = re.compile(r"\b(?i:my|our)\s+((?:[A-Z][A-Za-z0-9&+#]*[A-Za-z0-9+#])(?:\s+[A-Z][A-Za-z0-9&+#]+)*)")
 _CAP_WORD = re.compile(r"\b[A-Z][A-Za-z0-9&+#]*[A-Za-z0-9+#]")
-_JUDGING_PROOF = re.compile(
-    r"\b(i have judged|i've judged|i judged|i (have )?served as an? (judge|juror)|"
-    r"i('ve| have)? been an? (judge|juror)|i was an? (judge|juror))\b", re.I)
+# Completed judging, stated the way people actually state it. Every variant is first person and
+# past or current fact, never an offer: "Could I judge for HackBoston?" matches none of them.
+# _judging_proof() still requires a real event name from a `Judging:` evidence fact in the same
+# sentence, so a broader phrasing set cannot invent an event.
+_FIRST_PERSON = r"\bI(?:['\u2019]ve|\s+(?:have|had))?" + _CLAIM_ADVERB + r"\s+"
+_JUDGE_PAST = r"(?:scored|evaluated|reviewed|assessed|ranked|graded|judged|read|critiqued)"
+_JUDGE_ROLE = r"an?\s+(?:judge|juror)"
+_JUDGING_PROOF = re.compile("|".join([
+    # "I judged HackMIT", "I have judged", "I previously judged", "I've recently judged"
+    _FIRST_PERSON + r"judged\b",
+    # "I served as a judge", "I sat as a juror", "I have acted as a judge"
+    _FIRST_PERSON + r"(?:served|acted|sat|participated)\b[^.!?]{0,30}?\bas\s+" + _JUDGE_ROLE,
+    # "I was a judge", "I've been a juror", "I am a judge at ..."
+    r"\bI(?:['\u2019](?:ve|m)|\s+(?:have|had|was|were|am))?(?:\s+been)?" + _CLAIM_ADVERB
+    + r"\s+" + _JUDGE_ROLE,
+    # "I sat on the judging panel at HackMIT", "I served on the jury for HackMIT"
+    _FIRST_PERSON + r"(?:sat|served)\s+on\s+(?:the\s+)?(?:judging\s+)?(?:panel|jury)\b",
+    # "As a judge at HackMIT, I scored projects on feasibility."
+    r"\bas\s+" + _JUDGE_ROLE + r"\b[^.!?]{0,80}?" + _FIRST_PERSON + _JUDGE_PAST + r"\b",
+    # "I have evaluated submissions as a judge at HackMIT."
+    _FIRST_PERSON + _JUDGE_PAST + r"\b[^.!?]{0,80}?\bas\s+" + _JUDGE_ROLE,
+    # "My judging work includes HackMIT and the USAII Global AI Hackathon."
+    r"\bmy\s+judging\s+(?:work|experience|history|record|background)\b[^.!?]{0,40}?"
+    r"\b(?:includes?|included|spans?|covers?|ranges?)\b",
+    # "Judging HackMIT taught me to separate a prototype from a demo."
+    r"\bjudging\b[^.!?]{0,60}?\b(?:taught|showed|gave|forced|helped)\s+me\b",
+]), re.I)
 _JUDGING_FACT = re.compile(r"\bjudg(e|ed|ing)\b", re.I)
 _JUDGING_LABEL = re.compile(r"\bjudging\s*:\s*(.+)", re.I)
+# A first-person sentence about when the candidate can be there, rather than what the candidate
+# has done. Needed before a weak date word counts as a date.
+_AVAILABILITY = re.compile(
+    r"\b(available|availability|free|unavailable|attend|attending|join|joining|block|reserve|"
+    r"schedule|scheduling|calendar|commit|timezone|time zone|weekend|weekday|window|slot|"
+    r"morning|afternoon|evening|overnight|onsite|remote(?:ly)?)\b", re.I)
+# Markers that make a number unmistakably a date, time, or event window: a month or weekday name,
+# a clock time, an ordinal, or a numeric range such as "4-6". Checked in a short span around the
+# number itself, so "the Mar 4-6 weekend" reads as a date and "500K requests" does not.
+_DATE_STRONG = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|"
+    r"july|august|september|october|november|december|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\b\d{1,2}:\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b|\b\d{1,2}(?:st|nd|rd|th)\b|\d\s?[-\u2013]\s?\d",
+    re.I)
+# Weaker time words. These only count inside a sentence that is about availability, so
+# "I cut review time by 30 days" stays a candidate claim.
+_DATE_WEAK = re.compile(
+    r"\b(weekend|weekday|week|weeks|day|days|month|months|date|dates|window|slot|noon|utc|"
+    r"pacific|eastern|central|mountain|through|until|between|starting|ending)\b", re.I)
+_DATE_SPAN = 30
 # Words that describe an event without naming one. An event name made only of these, such as
 # "Global Tech Hackathon", cannot prove judging.
 _GENERIC_EVENT_WORDS = set("""
@@ -507,7 +654,20 @@ various local regional
 """.split())
 
 
-def _candidate_claim_issues(sentences, target, evidence_tok, evidence_nums, strict_numbers=True):
+def _is_target_date(sentence, start, end, scheduling):
+    """True when a number in a candidate sentence reads as a date, time, or event window.
+
+    A month or weekday name, a clock time, an ordinal, or a numeric range beside the number is
+    enough on its own ("for the Miami AI Hackathon on September 19", "the Mar 4-6 weekend").
+    A weaker word such as "day" or "window" only counts inside an availability sentence, so
+    "I cut review time by 30 days" stays a claim about the candidate.
+    """
+    span = sentence[max(0, start - _DATE_SPAN):end + _DATE_SPAN]
+    return bool(_DATE_STRONG.search(span) or (scheduling and _DATE_WEAK.search(span)))
+
+
+def _candidate_claim_issues(sentences, target, evidence_tok, evidence_nums, strict_numbers=True,
+                            expansions=frozenset()):
     """Claims about the candidate must be grounded in evidence alone, never in the target text.
 
     A sentence is about the candidate when it uses I, my, me, we, our, or us. In such a sentence:
@@ -520,39 +680,45 @@ def _candidate_claim_issues(sentences, target, evidence_tok, evidence_nums, stri
       "Kafka, 2M events per second" does not ground "I have built Kafka pipelines that process
       2M events per second". Target numbers belong in sentences about the target.
     The final ask is the one exception: it may name the target and its dates ("Could I join the
-    judging panel for the Mar 4-6 weekend?"). Inbox replies pass strict_numbers=False, because a
-    reply echoes the sender's times ("I can do Tuesday at 2"). There only numbers tied to years,
-    team size, a percentage, or a multiplier are candidate claims.
+    judging panel for the Mar 4-6 weekend?"). A first-person availability sentence is the second:
+    "I am free on March 4 and 5" may reuse a date the target stated, because the number describes
+    the event window and not the candidate's experience. That exemption needs an availability
+    word in the sentence, a date or time marker beside the number, and the number in the target
+    context; a target metric such as 500K or 22% never qualifies.
+    Inbox replies pass strict_numbers=False, because a reply echoes the sender's times ("I can do
+    Tuesday at 2"). There only numbers tied to years, team size, a percentage, or a multiplier
+    are candidate claims.
     """
     target_names = _tokens(" ".join(target.get("names") or []))
+    target_nums = number_keys(_target_text(target))
     issues = []
     last = len(sentences) - 1
     for idx, s in enumerate(sentences):
         if not _CANDIDATE_SUBJECT.search(s):
             continue
         is_ask = idx == last and bool(_ASK.search(s))
+        scheduling = bool(_AVAILABILITY.search(s))
         words = [w for m in _CLAIM_NAME.finditer(s) for w in m.group(1).split()]
         words += [w for rx in (_CLAIM_VERB, _CLAIM_GROUP_VERB) for m in rx.finditer(s)
                   for w in _CAP_WORD.findall(m.group(1))]
         words += [w for m in _CLAIM_POSSESSIVE.finditer(s) for w in m.group(1).split()]
         for w in words:
             wl = w.lower().rstrip(".")
-            if wl in STOPWORDS or wl in evidence_tok or wl in PROPER_ALLOW or w.upper() in ACRONYM_ALLOW \
-                    or w.upper().rstrip("S") in ACRONYM_ALLOW:
+            if wl in STOPWORDS or wl in PROPER_ALLOW or _acronym_ok(w.rstrip("."), evidence_tok, expansions):
                 continue
             if is_ask and wl in target_names:
                 continue
             issues.append(f"ungrounded candidate claim '{w}'")
         if is_ask:
             continue
-        for m in _NUMBER.finditer(s):
-            raw = m.group(0)
-            n = _norm_number(raw.rstrip(","))
-            if not n or n in evidence_nums:
+        for display, key, start, end in _number_entries(s):
+            if key in evidence_nums:
                 continue
-            unit = n.endswith("%") or n.endswith("x") or _CLAIM_UNIT.match(s[m.end():])
+            unit = display.endswith("%") or display.endswith("x") or bool(_CLAIM_UNIT.match(s[end:]))
+            if not unit and key in target_nums and _is_target_date(s, start, end, scheduling):
+                continue
             if strict_numbers or unit:
-                issues.append(f"ungrounded candidate claim '{raw.strip()}'")
+                issues.append(f"ungrounded candidate claim '{s[start:end].strip()}'")
     return issues
 
 
@@ -594,8 +760,10 @@ def _list_items(sentence):
 def style_issues(kind, body, target_nums=frozenset()):
     """Checks that need no target or evidence: style, placeholders, resume dumps, gap, apology.
 
-    review_draft runs these as part of the full gate. recheck_pending.py runs them alone on
-    queued bodies, where the original target context was not stored.
+    target_nums holds canonical number keys from number_keys(), so a target metric is not
+    counted as a candidate metric. review_draft runs these as part of the full gate.
+    recheck_pending.py runs them alone on queued bodies, where the original target context was
+    not stored.
     """
     canon, shape = shape_for(kind)
     shape = shape or {}
@@ -632,7 +800,7 @@ def style_issues(kind, body, target_nums=frozenset()):
         if n >= LIST_DUMP_ITEMS:
             issues.append(f"resume dump: list of {n} items in one sentence")
             break
-    candidate_nums = {n for n in _numbers(body) if n not in target_nums}
+    candidate_nums = {k for k in number_keys(body) if k not in target_nums}
     cap = shape.get("max_candidate_numbers", MAX_CANDIDATE_NUMBERS)
     if len(candidate_nums) > cap:
         issues.append(f"resume dump: {len(candidate_nums)} candidate metrics (max {cap})")
@@ -645,15 +813,35 @@ def style_issues(kind, body, target_nums=frozenset()):
     return issues
 
 
-def _acronym_ok(a, source_tok):
-    return a.upper() in ACRONYM_ALLOW or a.upper().rstrip("S") in ACRONYM_ALLOW or a.lower() in source_tok
+def expansion_acronyms(text):
+    """Acronyms whose expansion is spelled out in the source text.
+
+    "Software Development Engineer" yields SDE, "mean-time-to-detect" yields MTTD, so a draft
+    may use the short form of something the evidence or the posting already states in full.
+    Only runs of 3 to 6 consecutive words inside one clause count, and an acronym with no such
+    expansion stays ungrounded.
+    """
+    out = set()
+    for clause in _EXPANSION_BREAK.split(text or ""):
+        words = [w for w in _EXPANSION_SPLIT.split(clause) if w and w[0].isalpha()]
+        for i in range(len(words)):
+            for n in range(EXPANSION_MIN_WORDS, EXPANSION_MAX_WORDS + 1):
+                if i + n > len(words):
+                    break
+                out.add("".join(w[0] for w in words[i:i + n]).upper())
+    return out
 
 
-def _subject_issues(subject, source_tok, source_nums):
+def _acronym_ok(a, source_tok, expansions=frozenset()):
+    u = a.upper()
+    return (u in ACRONYM_ALLOW or u.rstrip("S") in ACRONYM_ALLOW or a.lower() in source_tok
+            or u in expansions or u.rstrip("S") in expansions)
+
+
+def _subject_issues(subject, source_tok, source_nums, expansions=frozenset()):
     """Checks for an LLM-written subject line. Subjects are often Title Case, so ordinary
     capitalized words are not treated as names. Acronyms, CamelCase names, and numbers are."""
     issues = []
-    low = subject.lower()
     if re.search("[\u2014\u2013]", subject):
         issues.append("subject: em or en dash")
     if ";" in subject:
@@ -663,11 +851,11 @@ def _subject_issues(subject, source_tok, source_nums):
             issues.append(f"subject: banned phrase '{p}'")
     if _PLACEHOLDER.search(subject):
         issues.append("subject: placeholder text")
-    for n in sorted(set(_numbers(subject))):
-        if n not in source_nums:
-            issues.append(f"subject: ungrounded number '{n}'")
+    for display, key in sorted({(d, k) for d, k, _, _ in _number_entries(subject)}):
+        if key not in source_nums:
+            issues.append(f"subject: ungrounded number '{display}'")
     for a in sorted({m.group(0) for m in _ACRONYM.finditer(subject)}):
-        if not _acronym_ok(a, source_tok):
+        if not _acronym_ok(a, source_tok, expansions):
             issues.append(f"subject: ungrounded name '{a}'")
     return issues
 
@@ -706,32 +894,32 @@ def review_draft(kind, draft, target, evidence, words=None):
         return result
 
     target_text = _target_text(target)
-    target_tok, target_nums = _tokens(target_text), set(_numbers(target_text))
+    target_tok, target_nums = _tokens(target_text), number_keys(target_text)
     evidence_text = "\n".join(evidence or [])
-    evidence_tok, evidence_nums = _tokens(evidence_text), set(_numbers(evidence_text))
+    evidence_tok, evidence_nums = _tokens(evidence_text), number_keys(evidence_text)
     source_tok = target_tok | evidence_tok | {t.lower() for t in shape.get("allow_terms", ())}
+    expansions = expansion_acronyms(target_text + "\n" + evidence_text)
     anchors = (target_tok, target_nums, evidence_tok, evidence_nums)
     sentences = _sentences(body)
 
     issues += style_issues(kind, body, target_nums)
     if subject:
-        issues += _subject_issues(subject, source_tok, target_nums | evidence_nums)
+        issues += _subject_issues(subject, source_tok, target_nums | evidence_nums, expansions)
 
-    body_nums = _numbers(body)
-    for n in sorted(set(body_nums)):
-        if n not in target_nums and n not in evidence_nums:
-            issues.append(f"ungrounded number '{n}'")
+    for display, key in sorted({(d, k) for d, k, _, _ in _number_entries(body)}):
+        if key not in target_nums and key not in evidence_nums:
+            issues.append(f"ungrounded number '{display}'")
     for a in sorted({m.group(0) for m in _ACRONYM.finditer(body)}):
-        if not _acronym_ok(a, source_tok):
+        if not _acronym_ok(a, source_tok, expansions):
             issues.append(f"ungrounded name '{a}'")
     names = [w for m in _AFFILIATION.finditer(body) for w in m.group(1).split()]
     for w in names + _mid_sentence_names(sentences):
         wl = w.lower()
-        if wl not in STOPWORDS and wl not in source_tok and wl not in PROPER_ALLOW \
-                and w.upper() not in ACRONYM_ALLOW:
+        if wl not in STOPWORDS and wl not in PROPER_ALLOW and not _acronym_ok(w, source_tok, expansions):
             issues.append(f"ungrounded name '{w}'")
     issues += _candidate_claim_issues(sentences, target, evidence_tok, evidence_nums,
-                                      strict_numbers=not shape.get("answer_first"))
+                                      strict_numbers=not shape.get("answer_first"),
+                                      expansions=expansion_acronyms(evidence_text))
 
     first = sentences[0] if sentences else ""
     if shape.get("answer_first"):
